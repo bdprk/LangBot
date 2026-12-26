@@ -77,6 +77,34 @@ class SuggestTests(unittest.TestCase):
         for target in ('test_file_batches.py', 'test_network_file_plugin_runtime.py'):
             self.assertTrue(any(target in item['command'] for item in checks['commands']))
 
+    def test_edge_runtime_crosses_api_and_runner_without_a_paired_binary_in_the_fast_suite(self):
+        from tools.ci_core_tests import select_core_tests
+
+        gateway = 'tests/integration/api/test_runtime_gateway.py'
+        operations = 'tests/unit_tests/agent/test_runtime_operations.py'
+        paired = 'tests/e2e/test_lbctl_runtime.py'
+        for path in (
+            'src/langbot/pkg/agent/runner/runtime_gateway.py',
+            'src/langbot/pkg/api/http/controller/groups/runtimes.py',
+            'src/langbot/pkg/api/application/runtime_operations.py',
+            gateway,
+            operations,
+            paired,
+        ):
+            with self.subTest(path=path):
+                result = suggest([path])
+                self.assertTrue({'core', 'permissions', 'frontend', 'persistence', 'box'} <= set(result['lanes']))
+                unit, integration = select_core_tests([path], False, ROOT)
+                self.assertTrue(any(Path(operations).is_relative_to(root) for root in unit))
+                self.assertTrue(any(Path(gateway).is_relative_to(root) for root in integration))
+                self.assertNotIn(paired, unit + integration)
+                commands = [c for c in result['commands'] if paired in c['command']]
+                self.assertEqual(len(commands), 1)
+                self.assertIn('LANGBOT_TEST_LBCTL', commands[0]['reason'])
+        mixed = suggest([gateway, paired, operations, 'tests/unit_tests/agent/test_id.py'])
+        focused = next(c for c in mixed['commands'] if c['reason'] == 'Changed tests and same-name unit tests.')
+        self.assertEqual(shlex.split(focused['command'])[6:], ['tests/unit_tests/agent/test_id.py'])
+
     def test_removed_test_broadens_selection_without_suggesting_a_missing_file(self):
         removed = 'tests/unit_tests/agent/test_removed.py'
         moved = 'tests/unit_tests/agent/test_resource_builder.py'
