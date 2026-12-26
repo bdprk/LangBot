@@ -66,6 +66,7 @@ async def reply(ap, execution, session, ids):
                 parameters,
                 message_chain=message,
                 before_delivery=before_delivery,
+                require_delivery=True,
             )
         except RuntimeError as exc:
             if not sending:

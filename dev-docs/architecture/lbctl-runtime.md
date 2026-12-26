@@ -63,7 +63,7 @@ The daemon supplies the child with the run credential and a short usage guide. T
 | --- | --- |
 | `resources.list`, `knowledge.list`, `skill.list` | Project the frozen run resources without provider settings. |
 | `input.read` | Only the run's registered references. Read by offset and length. The HTTP binary response reports the total size in `X-File-Size`. |
-| `output.upload`, `reply.files` | Reuse the existing output registry, upload IDs, quota and explicit delivery checks. Chat queues accepted handles for the completed message. An Agent needs the event reply grant. |
+| `output.upload`, `reply.files` | Reuse the existing output registry, upload IDs, quota and explicit delivery checks. Chat queues accepted handles for the completed message. An Agent needs the event reply grant. If message policy suppresses the reply, Core returns 403 and leaves the handle unsubmitted. |
 | `history.list` | Read only the original Workspace, bot, conversation and thread. |
 | `knowledge.search`, `knowledge.read`, `knowledge.edit` | Require a granted knowledge base. Editing also uses the existing document tool and its live version and permission checks. |
 | `tool.call`, `workspace.call` | Resolve the original tool source or invoke the selected operation through a processor context. Platform tools retain their event targeting. |

@@ -454,3 +454,37 @@ async def test_direct_file_reply_distinguishes_authorization_and_delivery_failur
     assert str(error.value.__cause__) == 'private channel error'
     assert send.await_count == 2
     assert not registry.submitted
+
+
+@pytest.mark.asyncio
+async def test_suppressed_direct_reply_does_not_consume_file(live, monkeypatch):
+    from langbot_plugin.api.entities.builtin.platform import message as pm
+    from langbot.pkg.agent.runner import output_files, runtime_files
+
+    app, session, execution = live
+    registry = output_files.outputs_for(session['execution_query'], run_id=session['run_id'], create=True)
+    registry.exported['file'] = {}
+    chain = pm.MessageChain([pm.File(name='result.txt', base64='YWJj')])
+    monkeypatch.setattr(output_files, 'authorize_output_delivery', AsyncMock())
+    monkeypatch.setattr(output_files, 'exported_message', AsyncMock(return_value=chain))
+    adapter = SimpleNamespace(get_supported_apis=lambda: ['send_message'], reply_message=AsyncMock(return_value=None))
+    app.platform_mgr.get_bot_by_uuid.return_value = SimpleNamespace(adapter=adapter)
+    session['authorization'].update(
+        platform_context={'delivery': {'reply_target': {'target_type': 'group', 'target_id': '1'}}},
+        resources={'tools': [{'tool_name': 'event_reply', 'source': 'platform', 'operations': ['call']}]},
+    )
+    session['reply_streams'] = SimpleNamespace(
+        adapter=adapter,
+        source=object(),
+        policy_query=SimpleNamespace(_message_policy=SimpleNamespace(quote_origin=False)),
+        prepare_reply=AsyncMock(side_effect=[None, chain]),
+    )
+    with pytest.raises(PermissionError):
+        await runtime_files.reply(app, execution, session, ['file'])
+    adapter.reply_message.assert_not_awaited()
+    assert not registry.submitted
+
+    result = await runtime_files.reply(app, execution, session, ['file'])
+    assert result == {'status': 'delivered', 'file_ids': ['file']}
+    adapter.reply_message.assert_awaited_once()
+    assert registry.submitted == {'file'}
