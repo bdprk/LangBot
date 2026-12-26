@@ -139,6 +139,8 @@ async def live():
         yield app, session, execution
     finally:
         await registry.unregister(run_id)
+        if state := getattr(query, '_box_run', None):
+            state.release()
 
 
 @pytest.mark.asyncio
@@ -249,6 +251,25 @@ async def test_history_uses_frozen_thread_and_after_cursor_zero(live, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_cached_input_ranges_still_require_authorization(live):
+    app, session, _ = live
+    session['execution_query']._input_artifact_ids = frozenset({'art_first'})
+    app.artifact_service = AsyncMock()
+    read = app.artifact_service.read_bound_run_inputs
+    read.return_value = {'art_first': {'content': b'abcd', 'metadata': {'mime_type': 'text/plain'}}}
+    api = ExecutionAPI(app)
+    for invalid in [{'offset': -1}, {'length': None}, {'length': 0}, {'length': True}]:
+        with pytest.raises(ValueError):
+            await api.invoke_runtime('input.read', session, {'ref': 'art_first', **invalid})
+    read.assert_not_awaited()
+    assert await api.invoke_runtime('input.read', session, {'ref': 'art_first', 'offset': 1}) == (b'bcd', 4)
+    read.side_effect = PermissionError('revoked')
+    with pytest.raises(PermissionError):
+        await api.invoke_runtime('input.read', session, {'ref': 'art_first', 'length': 1})
+    assert read.await_count == 2 and read.await_args.kwargs['cached'] == {'art_first': b'abcd'}
+
+
+@pytest.mark.asyncio
 async def test_asset_budget_counts_returned_bytes_and_requires_live_grant(live, monkeypatch):
     from langbot.pkg.agent.runner import input_media
 
@@ -256,8 +277,8 @@ async def test_asset_budget_counts_returned_bytes_and_requires_live_grant(live, 
     query = session['execution_query']
     query._input_artifact_ids = frozenset({'art_first'})
     app.artifact_service = AsyncMock()
-    read = app.artifact_service.read_bound_run_input
-    read.return_value = {'content': b'abcd'}
+    read = app.artifact_service.read_bound_run_inputs
+    read.return_value = {'art_first': {'content': b'abcd', 'metadata': {'mime_type': 'text/plain'}}}
     monkeypatch.setattr(input_media, 'MAX_RUN_READ_BYTES', 4)
     api = ExecutionAPI(app)
     for offset in (0, 2):
@@ -268,6 +289,8 @@ async def test_asset_budget_counts_returned_bytes_and_requires_live_grant(live, 
     with pytest.raises(PermissionError):
         await api.invoke_runtime('input.read', session, {'ref': 'art_first'})
     assert read.await_count == 2
+    assert [call.kwargs['cached'] for call in read.await_args_list] == [{}, {'art_first': b'abcd'}]
+    assert all(call.args[0].trigger_principal.run_id == session['run_id'] for call in read.await_args_list)
 
 
 @pytest.mark.parametrize(
@@ -412,7 +435,7 @@ async def test_direct_file_reply_distinguishes_authorization_and_delivery_failur
     registry.exported['file'] = {}
     authorize = AsyncMock(side_effect=BoxValidationError('run closed'))
     monkeypatch.setattr(output_files, 'authorize_output_delivery', authorize)
-    monkeypatch.setattr(runtime_files, 'exported_message', AsyncMock(return_value=Mock()))
+    monkeypatch.setattr(output_files, 'exported_message', AsyncMock(return_value=Mock()))
     monkeypatch.setattr(
         runtime_files.platform_tools, 'resolve_platform_api_call', Mock(return_value=('send', {}, None))
     )

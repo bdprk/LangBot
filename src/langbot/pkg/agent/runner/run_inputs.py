@@ -333,13 +333,31 @@ class RunInputs:
             entry.materialized = entry.asset or metadata['id']
         return payload, metadata
 
-    async def read(self, ap, query, run_id, context, ref, *, offset=None, length=MAX_CHUNK_BYTES):
+    async def read(self, ap, query, run_id, context, ref, *, offset=None, length=MAX_CHUNK_BYTES, exact=False):
+        """SDK single-message inputs stay whole. Binary transfers request exact byte ranges."""
+        if exact and (type(offset) is not int or offset < 0 or type(length) is not int or length < 1):
+            raise ValueError('Invalid chunk range')
         async with self._access(query, run_id, ref, chunked=offset is not None) as entry:
-            if offset is None or entry.whole_only:
+            if offset is None or (entry.whole_only and not exact):
                 result = await self._runner_file(ap, query, run_id, context, entry, render=False)
                 if offset:
                     raise InputReadError('Attachment offset is past the end of the file')
                 return result
+            if exact and length > (input_media.MAX_ATTACHMENT_BYTES if entry.whole_only else MAX_CHUNK_BYTES):
+                raise ValueError('Invalid chunk range')
+            if entry.whole_only:
+                # Reauthorize every slice, including cache hits. Charge only returned bytes.
+                remaining = self._remaining(input_media.MAX_ATTACHMENT_BYTES)
+                data, metadata = await self._read_whole(
+                    ap, query, run_id, context, entry, input_media.MAX_ATTACHMENT_BYTES
+                )
+                if offset > len(data):
+                    raise ValueError('Offset beyond attachment')
+                payload = data[offset : offset + length]
+                if len(payload) > remaining:
+                    raise InputReadError('Input attachment read budget for this run is exhausted')
+                self.read_bytes += len(payload)
+                return payload, {**metadata, 'size': len(data)}
             if entry.asset:
                 data, metadata = await self._read_whole(
                     ap, query, run_id, context, entry, input_media.MAX_ATTACHMENT_BYTES
