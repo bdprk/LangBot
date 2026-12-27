@@ -1513,7 +1513,7 @@ class PersistenceManager:
 
     @staticmethod
     def _expected_postgres_tenant_policies() -> dict[str, dict[str, dict[str, str | None]]]:
-        """Return the exact PostgreSQL 16 policy expressions emitted by 0011/0014."""
+        """Return the exact PostgreSQL 16 policy expressions at the current migration head."""
 
         def setting(name: str) -> str:
             return f"NULLIF(current_setting('{name}'::text, true), ''::text)"
@@ -1569,7 +1569,7 @@ class PersistenceManager:
             'using_expression': (
                 f'(((key_hash)::text = {setting("langbot.api_key_hash")}) '
                 "AND ((status)::text = 'active'::text) "
-                'AND ((expires_at IS NULL) OR (expires_at > CURRENT_TIMESTAMP)))'
+                "AND ((expires_at IS NULL) OR (expires_at > timezone('UTC'::text, CURRENT_TIMESTAMP))))"
             ),
             'check_expression': None,
         }

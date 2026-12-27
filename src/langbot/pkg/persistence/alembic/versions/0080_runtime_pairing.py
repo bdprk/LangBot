@@ -9,6 +9,18 @@ branch_labels = None
 depends_on = None
 
 
+def _discovery_expiry(*, utc: bool):
+    # The ORM stores UTC without a time zone. Comparing to a timestamptz
+    # would reinterpret the stored deadline in each connection's time zone.
+    now = "timezone('UTC', CURRENT_TIMESTAMP)" if utc else 'CURRENT_TIMESTAMP'
+    # Stamped historical schemas can contain the table without the original policy.
+    op.execute('DROP POLICY IF EXISTS langbot_api_key_discovery ON api_keys')
+    op.execute(f"""CREATE POLICY langbot_api_key_discovery ON api_keys FOR SELECT USING (
+        key_hash::text = NULLIF(current_setting('langbot.api_key_hash', true), '')
+        AND status = 'active' AND (expires_at IS NULL OR expires_at > {now})
+    )""")
+
+
 def upgrade() -> None:
     inspector = sa.inspect(op.get_bind())
     if not inspector.has_table('api_keys'):
@@ -33,6 +45,7 @@ def upgrade() -> None:
             sa.Column('last_seen', sa.DateTime()),
         )
     if op.get_bind().dialect.name == 'postgresql':
+        _discovery_expiry(utc=True)
         op.execute('ALTER TABLE execution_runtimes ENABLE ROW LEVEL SECURITY')
         op.execute('ALTER TABLE execution_runtimes FORCE ROW LEVEL SECURITY')
         op.execute('DROP POLICY IF EXISTS langbot_workspace_isolation ON execution_runtimes')
@@ -51,5 +64,7 @@ def downgrade() -> None:
             raise RuntimeError('Remove paired runtime credentials and records before downgrade')
         op.drop_table('execution_runtimes')
     if inspector.has_table('api_keys') and 'runtime_id' in {c['name'] for c in inspector.get_columns('api_keys')}:
+        if conn.dialect.name == 'postgresql':
+            _discovery_expiry(utc=False)
         op.drop_index('uq_api_keys_runtime', table_name='api_keys')
         op.drop_column('api_keys', 'runtime_id')
