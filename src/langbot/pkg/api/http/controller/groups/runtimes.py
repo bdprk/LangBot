@@ -9,6 +9,9 @@ import quart
 
 from .....agent.runner.runtime_gateway import gateway_for
 from .....utils.bounded_executor import blocking_work_scope
+from ...authz import Permission, has_permission
+from .....agent.runner.runtime_access import account
+from ...service.runtime_pairing import RuntimePairing
 from .. import group
 
 
@@ -21,6 +24,63 @@ def _bearer(headers):
 class RuntimesRouterGroup(group.RouterGroup):
     async def initialize(self):
         gateway = gateway_for(self.ap)
+        pairing = RuntimePairing(self.ap)
+
+        def private(data):
+            response = self.success(data=data)
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+
+        @self.route('', methods=['GET'], permission=Permission.RESOURCE_VIEW)
+        async def devices(request_context):
+            return private(
+                {
+                    'items': await pairing.devices(request_context, gateway),
+                    'can_pair': bool(
+                        account(request_context) and has_permission(request_context, Permission.RUNTIME_OPERATE)
+                    ),
+                }
+            )
+
+        @self.route('/pair', methods=['POST'], permission=Permission.RUNTIME_OPERATE)
+        async def invite(request_context):
+            body = await group.require_json_object()
+            try:
+                return private(await pairing.issue(request_context, body))
+            except ValueError:
+                return self.http_status(400, 'invalid_runtime', 'Invalid runtime settings')
+
+        @self.route('/<runtime_id>', methods=['PATCH'], permission=Permission.RUNTIME_OPERATE)
+        async def edit(runtime_id, request_context):
+            body = await group.require_json_object()
+            try:
+                changed = await pairing.edit(request_context, runtime_id, body)
+            except ValueError:
+                return self.http_status(400, 'invalid_runtime', 'Invalid runtime settings')
+            if changed is None:
+                return self.http_status(409, 'runtime_in_use', 'Remove runtime bindings before making it private')
+            if not changed:
+                return self.http_status(404, 'not_found', 'Paired runtime not found')
+            return self.success()
+
+        @self.route('/pair/exchange', methods=['POST'], auth_type=group.AuthType.NONE)
+        async def exchange():
+            result = await pairing.exchange(_bearer(quart.request.headers))
+            if result is None:
+                return self.http_status(403, 'permission_denied', 'Invalid or expired pairing code')
+            return private(result)
+
+        @self.route('/pair/<runtime_id>', methods=['DELETE'], permission=Permission.RUNTIME_OPERATE)
+        async def cancel_invite(runtime_id, request_context):
+            await pairing.revoke(request_context, runtime_id, pending=True)
+            return self.success()
+
+        @self.route('/<runtime_id>', methods=['DELETE'], permission=Permission.RUNTIME_OPERATE)
+        async def revoke(runtime_id, request_context):
+            if not await pairing.revoke(request_context, runtime_id):
+                return self.http_status(404, 'not_found', 'Paired runtime not found')
+            await gateway.revoke_machine(request_context, runtime_id)
+            return self.success()
 
         @self.quart_app.websocket(self.path + '/ws')
         async def connect_runtime():
@@ -37,8 +97,11 @@ class RuntimesRouterGroup(group.RouterGroup):
                     hello = json.loads(raw)
                     if not isinstance(hello, dict):
                         raise ValueError('Invalid runtime registration')
-                    peer = gateway.attach(identity, hello, send=socket.send, validate=validate)
+                    peer = gateway.attach(identity, hello, send=socket.send, validate=validate, close=socket.close)
+                    await gateway.revalidate(peer)
+                    await pairing.register(identity, peer)
                     await peer.send({'type': 'runtime.ready', 'version': 1})
+                    peer.ready = True
                 while not peer.closed:
                     async with asyncio.timeout(75):
                         await gateway.receive(peer, await socket.receive())
@@ -55,6 +118,11 @@ class RuntimesRouterGroup(group.RouterGroup):
             finally:
                 if peer is not None:
                     gateway.detach(peer)
+                    if peer.ready:
+                        try:
+                            await pairing.disconnected(identity, peer)
+                        except Exception as exc:
+                            self.ap.logger.warning(f'Runtime last-seen update failed: {type(exc).__name__}')
 
         @self.route('/runs/<run_id>/<operation>', methods=['POST'], auth_type=group.AuthType.NONE)
         async def runtime_operation(run_id, operation):

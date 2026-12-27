@@ -65,6 +65,7 @@ _ALEMBIC_TENANT_TABLES = {
     'assistant_conversations',
     'assistant_turns',
     'api_keys',
+    'execution_runtimes',
     'agents',
     'bots',
     'bot_admins',

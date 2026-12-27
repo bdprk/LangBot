@@ -9,6 +9,7 @@ import copy
 
 from ....core import app
 from ....agent.runner.config_resolver import RunnerConfigResolver
+from ....agent.runner.runtime_access import require_runtime_access
 from ....agent.runner.errors import RunnerNotFoundError
 from ....entity.persistence import pipeline as persistence_pipeline
 from ....message_policy import schema as message_policy_schema
@@ -103,7 +104,9 @@ class PipelineService:
                 return config
             if not runners:
                 return config
-            selected = runners[0]
+            selected = next((r for r in runners if not r.id.startswith('runtime:')), None)
+            if selected is None:
+                return config
         ai_config = config.setdefault('ai', {})
         runner_config = ai_config.setdefault('runner', {})
         runner_config['id'] = selected.id
@@ -244,6 +247,8 @@ class PipelineService:
         else:
             pipeline_data['config'] = self._messaging_config(pipeline_data['config'])
         RunnerConfigResolver.validate_pipeline_config(pipeline_data['config'])
+
+        await require_runtime_access(self.ap, context, RunnerConfigResolver.resolve_runner_id(pipeline_data['config']))
 
         # Ensure extensions_preferences is set with enable_all_plugins and enable_all_mcp_servers=True by default
         if 'extensions_preferences' not in pipeline_data:
@@ -388,6 +393,9 @@ class PipelineService:
         old_config = current_pipeline.get('config', {})
         previous_runner_id = RunnerConfigResolver.resolve_runner_id(old_config)
         runner_id = RunnerConfigResolver.resolve_runner_id(pipeline_data.get('config', old_config))
+        await require_runtime_access(self.ap, context, previous_runner_id)
+        if runner_id != previous_runner_id:
+            await require_runtime_access(self.ap, context, runner_id)
         switching_runtime = runner_id and runner_id.startswith('runtime:') and runner_id != previous_runner_id
         if 'extensions_preferences' in pipeline_data or switching_runtime:
             old_prefs = current_pipeline.get('extensions_preferences', {})
@@ -481,6 +489,7 @@ class PipelineService:
         if original_pipeline is None:
             raise WorkspaceNotFoundError(f'Pipeline {pipeline_uuid} not found')
 
+        await require_runtime_access(self.ap, context, RunnerConfigResolver.resolve_runner_id(original_pipeline.config))
         # Create new pipeline data
         new_uuid = str(uuid.uuid4())
         new_prefs = normalize_extension_preferences(original_pipeline.extensions_preferences)
@@ -625,6 +634,7 @@ class PipelineService:
         if pipeline is None:
             raise WorkspaceNotFoundError(f'Pipeline {pipeline_uuid} not found')
 
+        await require_runtime_access(self.ap, context, RunnerConfigResolver.resolve_runner_id(pipeline.config))
         # Update extensions_preferences
         extensions_preferences = normalize_extension_preferences(pipeline.extensions_preferences)
         extensions_preferences['enable_all_plugins'] = enable_all_plugins

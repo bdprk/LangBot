@@ -409,3 +409,109 @@ async def test_runtime_http_rejects_invalid_body_before_dispatch(runtime):
         assert response.status_code == 413
         assert r.state.inputs.spool is None
         assert (await r.client.post(r.url, headers=headers, json={'ref': 'att-1'})).status_code == 200
+
+
+_MACHINES = '/api/v1/runtimes'
+
+
+async def _invite(r, *, shared=False):
+    res = await r.client.post(
+        _MACHINES + '/pair', headers=_auth(r.owner), json={'name': 'Developer laptop', 'shared': shared}
+    )
+    assert res.status_code == 200, await res.get_json()
+    assert res.headers['Cache-Control'] == 'no-store'
+    payload = (await res.get_json())['data']
+    assert payload['expires_in'] == 300 and payload['runtime_id'].startswith('rt-')
+    return payload
+
+
+async def _exchange(r, invite):
+    return await r.client.post(_MACHINES + '/pair/exchange', headers=_auth(invite['code']), json={})
+
+
+async def _devices(r, token=None):
+    res = await r.client.get(_MACHINES, headers=_auth(token or r.owner))
+    assert res.status_code == 200, await res.get_json()
+    assert res.headers['Cache-Control'] == 'no-store'
+    data = (await res.get_json())['data']
+    assert 'lbp_' not in str(data) and 'lbd_' not in str(data)
+    return {item['runtime_id']: item for item in data['items']}
+
+
+async def test_pair_once_empty_inventory_then_reconnect_and_revoke(runtime):
+    r = runtime
+    invite = await _invite(r)
+    node = invite['runtime_id']
+    assert (await _devices(r))[node]['status'] == 'pending'
+    assert await r.ap.apikey_service.authenticate_api_key(invite['code']) is None
+    responses = await asyncio.gather(_exchange(r, invite), _exchange(r, invite))
+    assert sorted(response.status_code for response in responses) == [200, 403]
+    response = next(res for res in responses if res.status_code == 200)
+    key = (await response.get_json())['data']['credential']
+    assert await r.ap.apikey_service.authenticate_api_key(key) is None
+    assert (await r.client.delete(_MACHINES + '/pair/' + node, headers=_auth(r.owner))).status_code == 200
+    keys = (await (await r.client.get('/api/v1/apikeys', headers=_auth(r.owner))).get_json())['data']
+    assert keys and node not in str(keys)
+    await _rejected(r, _auth(key), _HELLO)
+    hello = {
+        **_HELLO,
+        'runtime_id': node,
+        'harnesses': [],
+        'detected': ['opencode'],
+        'missing_adapters': ['codex'],
+        'lbctl_version': '1.2.3',
+    }
+    await _rejected(r, r.headers, hello | {'harnesses': ['opencode']})
+    async with r.client.websocket(_WS, headers=_auth(key)) as socket:
+        await socket.send_json(hello)
+        assert (await socket.receive_json())['type'] == 'runtime.ready'
+        item = (await _devices(r))[node]
+        assert item['online'] and item['mine'] and not item['shared'] and item['manageable']
+        assert item['detected'] == ['opencode'] and item['missing_adapters'] == ['codex']
+        assert not r.api.available(r.ctx)
+    item = (await _devices(r))[node]
+    assert item['status'] == 'offline' and item['lbctl_version'] == '1.2.3' and item['last_seen']
+    path = _MACHINES + '/' + node
+    assert (
+        await r.client.patch(path, headers=_auth(r.owner), json={'name': 'Team server', 'shared': True})
+    ).status_code == 200
+    async with r.client.websocket(_WS, headers=_auth(key)) as socket:
+        await socket.send_json(hello | {'harnesses': ['opencode']})
+        assert (await socket.receive_json())['type'] == 'runtime.ready'
+        assert r.api.available(r.ctx) == [(node, 'opencode')]
+        item = (await _devices(r))[node]
+        assert item['name'] == 'Team server' and item['shared']
+        assert (await r.client.delete(path, headers=_auth(r.owner))).status_code == 200
+        assert (await asyncio.wait_for(socket.receive_json(), 3))['type'] == 'runtime.revoked'
+        assert not r.api.available(r.ctx)
+    await _rejected(r, _auth(key), hello)
+    await _rejected(r, r.headers, hello | {'harnesses': ['opencode']})
+    assert (await _devices(r))[node]['status'] == 'revoked'
+    assert (await _invite(r))['runtime_id'] != node
+
+
+async def test_pair_cancel_expire_and_validate_input(runtime):
+    from langbot.pkg.entity.persistence.apikey import ApiKey
+    import datetime as dt
+
+    r = runtime
+    for body in [
+        {'name': '  '},
+        {'name': 'test', 'shared': 'yes'},
+        {'name': 'test', 'runtime_id': 'local'},
+        {'name': 'a\nb'},
+    ]:
+        assert (await r.client.post(_MACHINES + '/pair', headers=_auth(r.owner), json=body)).status_code == 400
+    invite = await _invite(r)
+    await r.client.delete(_MACHINES + '/pair/' + invite['runtime_id'], headers=_auth(r.owner))
+    assert (await _exchange(r, invite)).status_code == 403
+    assert not await _devices(r)
+    invite = await _invite(r)
+    async with r.engine.begin() as conn:
+        await conn.execute(
+            sa.update(ApiKey)
+            .where(ApiKey.runtime_id == invite['runtime_id'])
+            .values(expires_at=dt.datetime(2000, 1, 1))
+        )
+    assert (await _exchange(r, invite)).status_code == 403
+    assert (await _devices(r))[invite['runtime_id']]['status'] == 'expired'

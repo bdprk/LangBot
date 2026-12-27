@@ -46,6 +46,12 @@ class RuntimePeer:
     validate: Callable[[], Awaitable[bool]] = field(repr=False)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     closed: bool = False
+    ready: bool = True
+    detected: tuple[str, ...] = ()
+    missing_adapters: tuple[str, ...] = ()
+    lbctl_version: str = ''
+    paired: bool = False
+    close: Callable[[int], Awaitable[None]] | None = field(default=None, repr=False)
 
     async def send(self, message):
         payload = json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
@@ -144,9 +150,15 @@ class RuntimeGateway:
         self._peers: dict[tuple, RuntimePeer] = {}
         self._runs: dict[str, _Run] = {}
 
-    def attach(self, identity, hello, *, send, validate):
+    def attach(self, identity, hello, *, send, validate, close=None):
         node = hello.get('runtime_id')
         harnesses = hello.get('harnesses')
+        detected = hello.get('detected', [])
+        missing = hello.get('missing_adapters', [])
+        version = hello.get('lbctl_version', '')
+        paired = getattr(identity, 'runtime_id', None)
+        if paired is not None and paired != node:
+            raise PermissionError('Runtime binding mismatch')
         if (
             hello.get('type') != 'runtime.hello'
             or type(hello.get('version')) is not int
@@ -154,7 +166,18 @@ class RuntimeGateway:
             or not isinstance(node, str)
             or not _ID.fullmatch(node)
             or not isinstance(harnesses, list)
-            or not 1 <= len(harnesses) <= 64
+            or len(harnesses) > 64
+            or (not harnesses and not paired and node != 'local')
+            or not isinstance(missing, list)
+            or len(missing) > 64
+            or any(not isinstance(v, str) or not _ID.fullmatch(v) for v in missing)
+            or len(set(missing)) != len(missing)
+            or not isinstance(detected, list)
+            or len(detected) > 64
+            or any(not isinstance(v, str) or not _ID.fullmatch(v) for v in detected)
+            or len(set(detected)) != len(detected)
+            or not isinstance(version, str)
+            or not re.fullmatch(r'[a-zA-Z0-9._+-]{0,96}', version)
             or any(not isinstance(v, str) or not _ID.fullmatch(v) for v in harnesses)
             or len(set(harnesses)) != len(harnesses)
         ):
@@ -164,7 +187,19 @@ class RuntimeGateway:
             raise ValueError('Runtime already connected')
         if sum(scope == key[0] for scope, _ in self._peers) >= 64:
             raise ValueError('Runtime capacity exceeded')
-        peer = RuntimePeer(key[0], node, tuple(harnesses), send, validate)
+        peer = RuntimePeer(
+            key[0],
+            node,
+            tuple(harnesses),
+            send,
+            validate,
+            ready=close is None,
+            detected=tuple(detected),
+            missing_adapters=tuple(missing),
+            lbctl_version=version,
+            paired=paired is not None,
+            close=close,
+        )
         self._peers[key] = peer
         return peer
 
@@ -177,13 +212,33 @@ class RuntimeGateway:
             if run.peer is peer and not run.ended:
                 run.abort('Runtime disconnected')
 
+    def connections(self, context):
+        scope = _scope(context)
+        return {
+            node: peer
+            for (owner, node), peer in self._peers.items()
+            if owner == scope and peer.ready and not peer.closed
+        }
+
+    def active_runs(self, context, node):
+        peer = self._peers.get((_scope(context), node))
+        return sum(run.peer is peer and not run.ended for run in self._runs.values())
+
+    async def revoke_machine(self, context, node):
+        peer = self._peers.get((_scope(context), node))
+        if not peer or not peer.paired:
+            return
+        self.detach(peer)
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(2), peer.lock:
+                await peer.write(json.dumps({'type': 'runtime.revoked'}))
+        if peer.close:
+            with contextlib.suppress(Exception):
+                async with asyncio.timeout(2):
+                    await peer.close(1008)
+
     def available(self, context) -> list[tuple[str, str]]:
-        return sorted(
-            (node, harness)
-            for (scope, node), peer in self._peers.items()
-            if scope == _scope(context)
-            for harness in peer.harnesses
-        )
+        return sorted((node, harness) for node, peer in self.connections(context).items() for harness in peer.harnesses)
 
     async def revalidate(self, peer):
         if not peer.closed:
@@ -248,7 +303,7 @@ class RuntimeGateway:
         run_id, harness = start['run_id'], start['harness']['id']
         peer = self._peers.get((_scope(context), runtime_id))
         runner_id = f'runtime:{runtime_id}/{harness}'
-        if peer is None or harness not in peer.harnesses:
+        if peer is None or not peer.ready or harness not in peer.harnesses:
             raise RunnerExecutionError(runner_id, 'Runtime not connected', retryable=True)
         await self.revalidate(peer)
         session = await get_session_registry().get(run_id)
@@ -260,6 +315,11 @@ class RuntimeGateway:
             or peer.closed
         ):
             raise RunnerExecutionError(runner_id, 'Runtime session is not active')
+        if peer.paired:
+            from .runtime_access import authorize_binding
+
+            if not await authorize_binding(self.ap, context, session, runner_id) or peer.closed:
+                raise PermissionError('Runtime unavailable for this binding')
         lifetime = min(timeout, _MAX_RUN_SECONDS)
         if not math.isfinite(lifetime) or lifetime <= 0:
             raise TimeoutError

@@ -1,0 +1,55 @@
+"""Associate an optional machine slot with a Workspace credential."""
+
+from alembic import op
+import sqlalchemy as sa
+
+revision = '0080_runtime_pairing'
+down_revision = '0079_knowledge_retain_originals'
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    inspector = sa.inspect(op.get_bind())
+    if not inspector.has_table('api_keys'):
+        return
+    if 'runtime_id' not in {c['name'] for c in inspector.get_columns('api_keys')}:
+        op.add_column('api_keys', sa.Column('runtime_id', sa.String(63), nullable=True))
+    if 'uq_api_keys_runtime' not in {i['name'] for i in inspector.get_indexes('api_keys')}:
+        op.create_index('uq_api_keys_runtime', 'api_keys', ['workspace_uuid', 'runtime_id'], unique=True)
+
+    if not inspector.has_table('execution_runtimes'):
+        op.create_table(
+            'execution_runtimes',
+            sa.Column(
+                'workspace_uuid', sa.String(36), sa.ForeignKey('workspaces.uuid', ondelete='CASCADE'), primary_key=True
+            ),
+            sa.Column('runtime_id', sa.String(63), primary_key=True),
+            sa.Column('name', sa.String(64), nullable=False),
+            sa.Column('paired', sa.Boolean(), nullable=False),
+            sa.Column('shared', sa.Boolean(), nullable=False),
+            sa.Column('owner_uuid', sa.String(36), sa.ForeignKey('users.uuid', ondelete='SET NULL')),
+            sa.Column('inventory', sa.JSON(), nullable=False),
+            sa.Column('last_seen', sa.DateTime()),
+        )
+    if op.get_bind().dialect.name == 'postgresql':
+        op.execute('ALTER TABLE execution_runtimes ENABLE ROW LEVEL SECURITY')
+        op.execute('ALTER TABLE execution_runtimes FORCE ROW LEVEL SECURITY')
+        op.execute('DROP POLICY IF EXISTS langbot_workspace_isolation ON execution_runtimes')
+        op.execute("""CREATE POLICY langbot_workspace_isolation ON execution_runtimes
+            USING (workspace_uuid::text = NULLIF(current_setting('langbot.workspace_uuid', true), ''))
+            WITH CHECK (workspace_uuid::text = NULLIF(current_setting('langbot.workspace_uuid', true), ''))""")
+
+
+def downgrade() -> None:
+    conn = op.get_bind()
+    inspector = sa.inspect(conn)
+    if inspector.has_table('execution_runtimes'):
+        if conn.dialect.name == 'postgresql':
+            op.execute('SET LOCAL row_security = off')
+        if conn.execute(sa.text('SELECT 1 FROM execution_runtimes WHERE paired LIMIT 1')).first():
+            raise RuntimeError('Remove paired runtime credentials and records before downgrade')
+        op.drop_table('execution_runtimes')
+    if inspector.has_table('api_keys') and 'runtime_id' in {c['name'] for c in inspector.get_columns('api_keys')}:
+        op.drop_index('uq_api_keys_runtime', table_name='api_keys')
+        op.drop_column('api_keys', 'runtime_id')

@@ -24,6 +24,7 @@ from langbot_plugin.api.entities.builtin.provider import prompt as provider_prom
 
 from ....core import app
 from ....agent.runner.config_resolver import RunnerConfigResolver
+from ....agent.runner.runtime_access import require_runtime_access
 from ....agent.runner.config_schema import extract_prompt_config
 from ....agent.runner.errors import RunnerNotFoundError
 from ....agent.runner.execution_context import build_execution_query, project_mcp_resource_config
@@ -234,6 +235,7 @@ class AgentService:
         if not runner_id:
             raise ValueError('Agent has no configured runner')
 
+        await require_runtime_access(self.ap, context, runner_id)
         artifact_ids = payload.get('artifact_ids', [])
         agent_input = AgentInput.model_validate(
             {'text': text or event_type, 'contents': [{'type': 'text', 'text': text or event_type}]}
@@ -555,6 +557,7 @@ class AgentService:
             return
 
         old_config = existing_agent.config if isinstance(existing_agent.config, dict) else {}
+        await require_runtime_access(self.ap, context, RunnerConfigResolver.resolve_agent_id(old_config))
         old_ops = old_config.get('allowed_workspace_operations', [])
 
         update_data = {
@@ -998,7 +1001,9 @@ class AgentService:
         if not runners:
             return {'runner': {'id': '', 'expire-time': 0}, 'runner_config': {}}
 
-        selected_runner = runners[0]
+        selected_runner = next((r for r in runners if not r.id.startswith('runtime:')), None)
+        if selected_runner is None:
+            return {'runner': {'id': '', 'expire-time': 0}, 'runner_config': {}}
         return {
             'runner': {'id': selected_runner.id, 'expire-time': 0},
             'runner_config': {

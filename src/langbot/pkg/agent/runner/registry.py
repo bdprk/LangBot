@@ -171,7 +171,7 @@ class RunnerRegistry:
             # An unavailable Plugin Runtime cannot supply cached grants. Workspace
             # placement still has to be checked before exposing connected peers.
             execution_context = await connector.validate_workspace_context(context)
-            return connected_runners(self.ap, execution_context) if usage in (None, 'agent') else []
+            return await connected_runners(self.ap, execution_context, context) if usage in (None, 'agent') else []
         execution_context = await self._resolve_context(context)
         cache_key = self._cache_key(execution_context)
         runners = self._cache.get(cache_key)
@@ -182,7 +182,7 @@ class RunnerRegistry:
         # Presence and placement may change independently of plugin discovery.
         result = self._filter_runners_by_bound_plugins(runners, bound_plugins)
         if usage is None or usage == 'agent':
-            result = [*result, *connected_runners(self.ap, execution_context)]
+            result.extend(await connected_runners(self.ap, execution_context, context))
         return [r for r in result if usage is None or usage in r.usages]
 
     def _filter_runners_by_bound_plugins(
@@ -238,7 +238,7 @@ class RunnerRegistry:
 
         if parsed.source == 'runtime':
             execution = await self.ap.plugin_connector.validate_workspace_context(context)
-            for descriptor in connected_runners(self.ap, execution):
+            for descriptor in await connected_runners(self.ap, execution, context, for_dispatch=True):
                 if descriptor.id == runner_id:
                     return descriptor
             raise RunnerNotFoundError(runner_id, 'The selected lbctl runtime or harness is offline')
