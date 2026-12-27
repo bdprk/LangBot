@@ -137,8 +137,11 @@ class PipelineService:
                         context
                     )
                     config_item['options'] = runner_options
-                    if runner_options and 'default' not in config_item:
-                        config_item['default'] = runner_options[0]['name']
+                    if 'default' not in config_item:
+                        for option in runner_options:
+                            if not option['name'].startswith('runtime:'):
+                                config_item['default'] = option['name']
+                                break
                     existing = {stage.get('name') for stage in ai_metadata.get('stages', [])}
                     ai_metadata.setdefault('stages', []).extend(
                         stage for stage in runner_stages if stage.get('name') not in existing

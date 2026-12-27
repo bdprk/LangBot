@@ -4,13 +4,21 @@ A Workspace can select `runtime:<node>/<harness>` for an Agent or a Chat pipelin
 
 ## Native All-in-One
 
-The native lbctl supervisor owns an optional in-process edge client under the existing instance lock. It starts idle. Local discovery only looks up built-in ACP programs in the interactive owner's PATH. Approval pins the resolved executable and canonical launch digest in a private per-instance file. The service never discovers new executables from its own PATH. It reconciles approvals and the local API credential every two seconds, cancels and joins the old client on change, and stops it when Core exits. No credentials or grants are stored in the Core catalog. A failed or empty local runtime leaves Core and Plugin Runtime running.
+The native lbctl supervisor owns an optional in-process edge client under the existing instance lock. Local discovery reports program availability even when no program is approved. Approval pins the resolved executable and canonical launch digest in a private per-instance file. Discovery alone never grants launch permission. It reconciles approvals and the local API credential every two seconds, cancels and joins the old client on change, and stops it when Core exits. No credentials or grants are stored in the Core catalog. A failed or empty local runtime leaves Core and Plugin Runtime running.
 
-The client registers as `local` at the instance's loopback port. It uses the existing single-Workspace local API key check and the same gateway, execution policy and run credentials as a standalone lbctl runtime. Separate machines, custom and signed profiles still use explicit policies. Existing Runner bindings are never changed automatically.
+The client registers as `local` at the instance's loopback port. It uses the existing single-Workspace local API key check and the same gateway, execution policy and run credentials as a standalone lbctl runtime. Separate machines can pair or use explicit policy. Custom and signed profiles use explicit policy. Existing Runner bindings are never changed automatically.
+
+## Managed execution machines
+
+Pairing is a machine handshake. It is available to workspace accounts with `runtime.operate`. It is excluded from model, workflow, plugin and MCP operation catalogs. Core issues a single-use five-minute invitation at `POST /api/v1/runtimes/pair`. A compare-and-update at `/pair/exchange` replaces its hash with the hash of a device credential. Only the runtime socket accepts this credential. The owner approves programs and paths locally. Metadata includes IDs and approval states, never paths or credentials.
+
+The workspace-scoped `execution_runtimes` record stores the routing identity, display name, owner, sharing choice and last advertised inventory. The live gateway determines presence. A renamed machine retains its ID. New pairings get fresh IDs and cannot inherit saved bindings. Manual and native nodes retain their original workspace-scoped contract. Owner membership, program choice, active socket and device authorization are checked independently of the grants for an individual run.
+
+The EBA event binding still resolves an existing Agent or Chat pipeline. Personal selection is restricted to the owner, and an event may execute only the saved binding. A selection always names one runtime and one program. Disconnecting terminates outstanding grants. Reconnect restores availability for future work. A socket acknowledgement never promises durable dispatch, cross-run file retention, automatic retries or recovery of a previous run's output. Those guarantees belong to Core's asynchronous dispatch and Artifact lifecycle.
 
 ## Control channel
 
-Use a single WebSocket on the existing Core origin at `/api/v1/runtimes/ws`. The daemon authenticates with a Workspace bearer API key that has `runtime.operate`. An optional `X-Workspace-Id` must match. Cookies do not register a machine. The first message lists the node and supported harness IDs.
+Use a single WebSocket on the existing Core origin at `/api/v1/runtimes/ws`. The daemon authenticates with its device credential or a Workspace bearer API key that has `runtime.operate`. An optional `X-Workspace-Id` must match. Cookies do not register a machine. The first message lists the node and supported harness IDs.
 
 ```json
 {"type":"runtime.hello","version":1,"runtime_id":"desk","harnesses":["opencode"]}

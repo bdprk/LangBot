@@ -173,8 +173,9 @@ def _verify_two_turns(client, headers, runner, credential, root):
     assert next(root.rglob('report.bin')).read_bytes() == (bytes(range(256)) * 5000)[::-1]
 
 
-@pytest.mark.parametrize('signed', [False, True], ids=['local-trust', 'signed-catalog'])
-def test_runtime_without_plugins(tmp_path, signed):
+@pytest.mark.parametrize('mode', ['local-trust', 'signed-catalog', 'paired'])
+def test_runtime_without_plugins(tmp_path, mode):
+    signed = mode == 'signed-catalog'
     binary = Path(os.environ['LANGBOT_TEST_LBCTL']).resolve(strict=True)
     port = free_port()
     url = f'http://127.0.0.1:{port}'
@@ -205,8 +206,9 @@ def test_runtime_without_plugins(tmp_path, signed):
 
         catalog = tmp_path / 'release'
         build(catalog, 'integration', signer, signer.public_key())
-    policy.write_text(json.dumps(local))
-    if not signed:
+    if mode != 'paired':
+        policy.write_text(json.dumps(local))
+    if mode == 'local-trust':
         subprocess.run(
             [binary, 'runtime', 'trust', 'opencode', '--policy', policy, '--yes'],
             check=True,
@@ -229,20 +231,40 @@ def test_runtime_without_plugins(tmp_path, signed):
         with httpx.Client(base_url=url, timeout=40, trust_env=False) as client:
             token = init_and_auth(client)
             headers = {'Authorization': 'Bearer ' + token}
-            credential = _data(
-                client.post('/api/v1/apikeys', headers=headers, json={'name': 'fixture', 'scopes': ['runtime.operate']})
-            )['key']['key']
+            env = {**os.environ, 'LEAK_SENTINEL': 'must-not-reach-child'}
+            if mode == 'paired':
+                invite = _data(client.post('/api/v1/runtimes/pair', headers=headers, json={'name': 'My machine'}))
+                credential = invite['code']
+                runner = f'runtime:{invite["runtime_id"]}/opencode'
+                home = tmp_path / 'client'
+                env.update(LANGBOT_HOME=str(home), PATH=str(tmp_path) + os.pathsep + os.environ['PATH'])
+                root = home / 'paired' / 'default' / 'runtime-work'
+                args = ['pair', '--endpoint', url, '--code-stdin', '--approve', 'opencode']
+            else:
+                runner = RUNNER
+                credential = _data(
+                    client.post(
+                        '/api/v1/apikeys', headers=headers, json={'name': 'fixture', 'scopes': ['runtime.operate']}
+                    )
+                )['key']['key']
+                args = ['--endpoint', url, '--runtime-id', 'desk', '--policy', policy, '--api-key-stdin']
             proc = subprocess.Popen(
-                [binary, 'runtime', '--endpoint', url, '--runtime-id', 'desk', '--policy', policy, '--api-key-stdin'],
+                [binary, 'runtime', *args],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                env={**os.environ, 'LEAK_SENTINEL': 'must-not-reach-child'},
+                env=env,
             )
             proc.stdin.write((credential + '\n').encode())
             proc.stdin.close()
-            assert RUNNER in wait_for_runner(client, token, timeout=12, runner_id=RUNNER)
-            _verify_two_turns(client, headers, RUNNER, credential, root)
+            assert runner in wait_for_runner(client, token, timeout=20, runner_id=runner)
+            _verify_two_turns(client, headers, runner, credential, root)
+            if mode == 'paired':
+                assert not policy.exists()
+                (device,) = _data(client.get('/api/v1/runtimes', headers=headers))['items']
+                assert device['mine'] and not device['shared'] and device['online']
+                assert device['harnesses'] == ['opencode'] and device['agents'][0]['name'] == 'Local test'
+                assert 'lbd_' not in json.dumps(device)
             assert proc.poll() is None
     finally:
         if proc is not None:

@@ -515,3 +515,103 @@ async def test_pair_cancel_expire_and_validate_input(runtime):
         )
     assert (await _exchange(r, invite)).status_code == 403
     assert (await _devices(r))[invite['runtime_id']]['status'] == 'expired'
+
+
+async def test_personal_selection_and_event_binding_boundaries(runtime):
+    from langbot.pkg.agent.runner.runtime_catalog import connected_runners
+    from langbot.pkg.agent.runner.runtime_access import authorize_binding, require_runtime_access
+    from langbot.pkg.api.authz import PermissionDeniedError, permissions_for_role
+    from langbot.pkg.api.context import PrincipalContext, PrincipalType, RequestContext, WorkspaceContext
+    from langbot.pkg.entity.persistence.agent import Agent
+    from langbot.pkg.entity.persistence.pipeline import LegacyPipeline
+    from langbot.pkg.entity.persistence.workspace import WorkspaceMembership
+
+    r = runtime
+    workspace = r.ctx.workspace_uuid
+    invitation = await r.client.post(
+        f'/api/v1/workspaces/{workspace}/invitations',
+        headers=_auth(r.owner, workspace),
+        json={'email': 'other@example.com', 'role': 'developer'},
+    )
+    accept = await r.client.post(
+        '/api/v1/invitations/accept',
+        json={
+            'token': (await invitation.get_json())['data']['token'],
+            'registration': {'email': 'other@example.com', 'password': 'other-password'},
+        },
+    )
+    assert accept.status_code == 200
+    member = await r.client.post('/api/v1/user/auth', json={'user': 'other@example.com', 'password': 'other-password'})
+    other = (await member.get_json())['data']['token']
+    async with r.engine.connect() as conn:
+        users = dict(
+            (
+                await conn.execute(
+                    sa.select(WorkspaceMembership.role, WorkspaceMembership.account_uuid).where(
+                        WorkspaceMembership.workspace_uuid == workspace
+                    )
+                )
+            ).all()
+        )
+
+    def ctx(role):
+        return RequestContext(
+            r.ctx.instance_uuid,
+            r.ctx.placement_generation,
+            'req',
+            'user_token',
+            PrincipalContext(PrincipalType.ACCOUNT, account_uuid=users[role]),
+            WorkspaceContext(workspace, None, role, permissions_for_role(role)),
+        )
+
+    owner, developer = ctx('owner'), ctx('developer')
+    invite = await _invite(r)
+    node = invite['runtime_id']
+    path = _MACHINES + '/' + node
+    runner = f'runtime:{node}/opencode'
+    key = (await (await _exchange(r, invite)).get_json())['data']['credential']
+    hello = _HELLO | {'runtime_id': node}
+    async with r.client.websocket(_WS, headers=_auth(key)) as socket:
+        await socket.send_json(hello)
+        assert (await socket.receive_json())['type'] == 'runtime.ready'
+        assert not await _devices(r, other)
+        assert not await connected_runners(r.ap, r.ctx, developer)
+        assert not await connected_runners(r.ap, replace(r.ctx, workspace_uuid='other'), owner)
+        assert (await r.client.patch(path, headers=_auth(other), json={'shared': True})).status_code == 404
+        assert (await r.client.delete(path, headers=_auth(other))).status_code == 404
+        with pytest.raises(PermissionDeniedError):
+            await require_runtime_access(r.ap, developer, runner)
+        await require_runtime_access(r.ap, owner, runner)
+        (descriptor,) = await connected_runners(r.ap, r.ctx, owner)
+        assert descriptor.id == runner and 'Developer laptop' in descriptor.label['en_US']
+        session = {'authorization': {'processor_type': 'agent', 'processor_id': 'my-agent'}}
+        assert not await authorize_binding(r.ap, r.ctx, session, runner)
+        config = {'runner': {'id': runner}, 'runner_config': {runner: {}}}
+        async with r.engine.begin() as conn:
+            await conn.execute(
+                sa.insert(Agent).values(workspace_uuid=workspace, uuid='my-agent', name='Review', config=config)
+            )
+            await conn.execute(
+                sa.insert(LegacyPipeline).values(
+                    workspace_uuid=workspace,
+                    uuid='my-chat',
+                    name='Chat',
+                    description='',
+                    for_version='test',
+                    stages=[],
+                    config={'ai': config},
+                )
+            )
+        assert await authorize_binding(r.ap, r.ctx, session, runner)
+        assert not await authorize_binding(r.ap, r.ctx, session, f'runtime:{node}/codex')
+        assert not await authorize_binding(r.ap, ExecutionContext.from_request(developer), session, runner)
+        session['authorization'].update(processor_type='pipeline', processor_id='my-chat')
+        assert await authorize_binding(r.ap, r.ctx, session, runner)
+        assert (await r.client.patch(path, headers=_auth(r.owner), json={'shared': True})).status_code == 200
+        item = (await _devices(r, other))[node]
+        assert item['agents'] == [{'uuid': 'my-agent', 'name': 'Review'}]
+        assert item['pipelines'] == [{'uuid': 'my-chat', 'name': 'Chat'}]
+        assert not item['manageable'] and not item['mine']
+        assert (await r.client.patch(path, headers=_auth(r.owner), json={'shared': False})).status_code == 409
+        assert (await connected_runners(r.ap, r.ctx, developer))[0].id == runner
+        assert (await r.client.delete(path, headers=_auth(other))).status_code == 404

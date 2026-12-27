@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -52,7 +53,12 @@ def test_host(monkeypatch):
                 return_value=SimpleNamespace(instance_uuid='test-instance', placement_generation=1)
             )
         ),
-        persistence_mgr=SimpleNamespace(),
+        # This fixture uses legacy policy-based nodes without a personal pairing.
+        persistence_mgr=SimpleNamespace(
+            tenant_uow=lambda _: nullcontext(
+                SimpleNamespace(session=SimpleNamespace(scalar=AsyncMock(return_value=None)))
+            )
+        ),
     )
     host.application_api = ApplicationAPI(host)
     return host
