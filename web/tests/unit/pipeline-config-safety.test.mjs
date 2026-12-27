@@ -120,3 +120,13 @@ test('a runtime selection cannot hydrate a missing binding or launch fields in t
     false,
   );
 });
+
+test('only plugins can be defaults even if a machine has the LocalAgent name', () => {
+  const { defaultPluginRunner } = context.exports;
+  const fake = { name: 'runtime:LocalAgent/codex' };
+  const first = { name: 'runtime:laptop/opencode' };
+  const other = { name: 'plugin:other/Dify/default' };
+  assert.equal(defaultPluginRunner([first, fake]), '');
+  assert.equal(defaultPluginRunner([first, fake, other]), other.name);
+  assert.equal(defaultPluginRunner([fake, other, { name: plugin }]), plugin);
+});

@@ -12,6 +12,17 @@ export function isRuntimeRunnerId(value: unknown): boolean {
   );
 }
 
+/** Installing a plugin can supply a default. Connecting a machine never selects it. */
+export function defaultPluginRunner(
+  options: ReadonlyArray<{ name: string }>,
+): string {
+  const plugins = options.filter((option) => option.name.startsWith('plugin:'));
+  const preferred = plugins.find((option) =>
+    /\/local-?agent\//i.test(option.name),
+  );
+  return preferred?.name ?? plugins[0]?.name ?? '';
+}
+
 /** Only unambiguous current containers may hydrate editor defaults. */
 export function isCurrentPipelineConfig(config: unknown): boolean {
   if (!record(config) || !record(config.ai) || !record(config.ai.runner))
