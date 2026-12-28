@@ -17,7 +17,7 @@ from . import granted_operations
 from .processor_context import build_processor_request_context
 from ...agent.runner import knowledge_tools, output_files, platform_tools, runtime_files
 from ...agent.runner.run_ledger_store import RunLedgerStore
-from ...agent.runner.runtime_invocation import listed_resources
+from ...agent.runner.runtime_invocation import can_commit_outputs, listed_resources
 from ...agent.runner.transcript_store import TranscriptStore
 
 
@@ -174,6 +174,15 @@ async def invoke(ap, execution, session, operation, data):
         return {'items': resources['skills' if operation == 'skill.list' else 'knowledge_bases']}
     if operation == 'input.read':
         return await runtime_files.read_input(ap, execution, session, data)
+    if operation == 'output.commit':
+        if not can_commit_outputs(session):
+            raise PermissionError('No output publication grant')
+        if data.keys() != {'file_ids'}:
+            raise ValueError('Only registered file IDs may be supplied')
+        result = await output_files.commit_run_files(
+            ap, session['execution_query'], data['file_ids'], run_id=session['run_id']
+        )
+        return {'items': [{'id': item['id'], 'artifact_id': item['artifact_id']} for item in result['items']]}
     if operation in ('output.upload', 'reply.files'):
         if not auth['available_apis'].get('run_outputs'):
             raise PermissionError('No output destination')

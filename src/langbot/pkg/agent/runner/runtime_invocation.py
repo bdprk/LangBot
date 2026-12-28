@@ -47,6 +47,14 @@ def remote_servers(raw):
     return result
 
 
+def can_commit_outputs(session):
+    """Advertise only the capability. Core retains the publication policy and recipient."""
+    return bool(
+        session['authorization']['available_apis'].get('run_outputs')
+        and getattr(session.get('execution_query'), '_output_publication', None)
+    )
+
+
 def listed_resources(session):
     """Never project the Host query, provider config, credentials or plugin settings."""
     auth = session['authorization']
@@ -57,10 +65,13 @@ def listed_resources(session):
         'skills': ('skill_name', 'display_name', 'description'),
         'workspace_operations': ('id', 'summary'),
     }
-    return {
+    listed = {
         key: [{field: item[field] for field in names if field in item} for item in resources.get(key, [])]
         for key, names in fields.items()
     }
+    if can_commit_outputs(session):
+        listed['output_commit'] = True
+    return listed
 
 
 def _start(descriptor, context, session):

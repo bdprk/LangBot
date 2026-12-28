@@ -342,8 +342,8 @@ async def read_run_file(ap, query, file_id, *, max_total_bytes=MAX_RUN_OUTPUT_BY
         return {'contents': contents}
 
 
-async def commit_run_files(ap, query, file_ids):
-    async with locked_outputs(query) as outputs:
+async def commit_run_files(ap, query, file_ids, *, run_id=None):
+    async with locked_outputs(query, run_id=run_id) as outputs:
         items = outputs.select(file_ids, allow_submitted=True)
         if not items:
             raise BoxValidationError('file_ids must contain at least one exported file ID')

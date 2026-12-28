@@ -9,6 +9,8 @@ from uuid import uuid4
 import pytest
 
 from langbot.pkg.agent.runner.id import format_runner_id, parse_runner_id
+from langbot.pkg.agent.runner.run_inputs import InputGrant
+from langbot.pkg.box.binding import run_context
 from langbot.pkg.agent.runner.runtime_catalog import harness_catalog, runtime_descriptor
 from langbot.pkg.agent.runner.runtime_invocation import _start, remote_servers
 from langbot.pkg.agent.runner.session_registry import get_session_registry
@@ -149,6 +151,7 @@ async def live():
     [
         ('input.read', {'ref': 'foreign'}),
         ('output.upload', {}),
+        ('output.commit', {'file_ids': ['draft']}),
         ('reply.files', {}),
         ('history.list', {'conversation_id': 'other'}),
         ('knowledge.search', {'kb_id': 'unlisted'}),
@@ -253,7 +256,7 @@ async def test_history_uses_frozen_thread_and_after_cursor_zero(live, monkeypatc
 @pytest.mark.asyncio
 async def test_cached_input_ranges_still_require_authorization(live):
     app, session, _ = live
-    session['execution_query']._input_artifact_ids = frozenset({'art_first'})
+    run_context(session['execution_query']).inputs.grant = InputGrant(None, frozenset({'art_first'}))
     app.artifact_service = AsyncMock()
     read = app.artifact_service.read_bound_run_inputs
     read.return_value = {'art_first': {'content': b'abcd', 'metadata': {'mime_type': 'text/plain'}}}
@@ -275,7 +278,7 @@ async def test_asset_budget_counts_returned_bytes_and_requires_live_grant(live, 
 
     app, session, _ = live
     query = session['execution_query']
-    query._input_artifact_ids = frozenset({'art_first'})
+    run_context(query).inputs.grant = InputGrant(None, frozenset({'art_first'}))
     app.artifact_service = AsyncMock()
     read = app.artifact_service.read_bound_run_inputs
     read.return_value = {'art_first': {'content': b'abcd', 'metadata': {'mime_type': 'text/plain'}}}
@@ -365,6 +368,46 @@ async def test_edit_uses_live_document_grant_and_forwards_expected_version(live)
     with pytest.raises(PermissionError):
         await api.invoke_runtime('knowledge.edit', session, data)
     app.application_api.execute.assert_awaited_once()
+
+
+async def test_commit_is_explicit_scoped_and_uses_only_the_host_recipient(live):
+    from langbot_plugin.box.errors import BoxValidationError
+    from langbot.pkg.agent.runner import output_files
+
+    app, session, _ = live
+    query = session['execution_query']
+    auth = session['authorization']
+    auth['available_apis']['run_outputs'] = True
+    registry = output_files.outputs_for(query, run_id=session['run_id'], create=True)
+    registry.exported.update(
+        {'report': {'id': 'report', 'artifact_id': 'asset'}, 'draft': {'id': 'draft', 'artifact_id': 'private'}}
+    )
+    api = ExecutionAPI(app)
+    app.artifact_service = AsyncMock()
+    commit = app.artifact_service.commit_run_outputs
+    commit.return_value = [{'id': 'asset', 'manager_id': 'hidden'}]
+    selected = {'file_ids': ['report']}
+    assert 'output_commit' not in await api.invoke_runtime('resources.list', session, {})
+    with pytest.raises(PermissionError):
+        await api.invoke_runtime('output.commit', session, selected)
+    query._output_publication = {'manager_id': 'hidden', 'revision': 3}
+    resources = await api.invoke_runtime('resources.list', session, {})
+    assert resources['output_commit'] is True and 'hidden' not in json.dumps(resources)
+    with pytest.raises(ValueError):
+        await api.invoke_runtime('output.commit', session, dict(selected, manager_id='other'))
+    for ids in [[], ['foreign'], ['report', 'report']]:
+        with pytest.raises(BoxValidationError):
+            await api.invoke_runtime('output.commit', session, {'file_ids': ids})
+    commit.assert_not_awaited()
+    result = await api.invoke_runtime('output.commit', session, selected)
+    assert result == {'items': [{'id': 'report', 'artifact_id': 'asset'}]}
+    ctx, assets = commit.await_args.args
+    assert assets == ['asset'] and ctx.trigger_principal.run_id == session['run_id']
+    assert commit.await_args.kwargs == {'publication': query._output_publication}
+    assert not registry.submitted
+    commit.side_effect = PermissionError('revoked')
+    with pytest.raises(PermissionError):
+        await api.invoke_runtime('output.commit', session, selected)
 
 
 async def test_pipeline_validates_the_combined_reply_before_queuing(live, monkeypatch):

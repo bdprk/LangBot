@@ -59,7 +59,7 @@ jobs:
       - uses: ./.github/actions/build-lbctl
         id: lbctl
         with:
-          ref: ${{ inputs.lbctl_ref || 'eb052da4736189f4620f934bf60cddd6731a025b' }}
+          ref: ${{ inputs.lbctl_ref || '8bf2f301b129b8ebed4664e6d9ef95f3ed72c0e8' }}
       - name: Check connected runtimes, LangRAG and Feishu files
         env:
           LANGBOT_TEST_LBCTL: ${{ steps.lbctl.outputs.binary }}
