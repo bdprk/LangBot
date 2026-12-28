@@ -2,7 +2,6 @@
 
 from ...box.binding import run_context
 from . import output_files, platform_tools
-from .input_spool import MAX_CHUNK_BYTES
 from .run_inputs import InputReadError
 
 
@@ -23,7 +22,7 @@ async def read_input(ap, execution, session, data):
             execution,
             ref,
             offset=data.get('offset', 0),
-            length=data.get('length', MAX_CHUNK_BYTES),
+            length=data.get('length', ...),
             exact=True,
         )
         return payload, metadata['size']
