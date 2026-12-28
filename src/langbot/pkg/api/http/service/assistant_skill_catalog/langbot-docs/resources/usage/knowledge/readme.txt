@@ -8,7 +8,7 @@ Knowledge bases are powered by Knowledge Engine plugins, with different Knowledg
 ## Creating a Knowledge Base
 On the knowledge base page, click the `Create Knowledge Base` button:
 1. Enter a name, select **LangRAG** and leave **Enable vector search** off for full-text search.
-2. Choose a **Chunking Strategy**. Expand **Advanced Settings** to adjust chunk size and overlap. Both full-text and vector searches use these settings. By default, chunks contain up to 512 characters and overlap by up to 50 characters. Click **Save** to open your documents. These indexing settings become read-only. If an older engine asks you to initialize the base, confirm its settings.
+2. Choose a **Chunking Strategy**. Expand **Advanced Settings** to adjust chunk size and overlap. Both full-text and vector searches use these settings. By default, chunks contain up to 512 characters and overlap by up to 50 characters. Set overlap to `0` to index adjacent chunks without repeating text. Click **Save** to open your documents. These indexing settings become read-only. If an older engine asks you to initialize the base, confirm its settings.
 3. Upload a document. Once indexing finishes, you can search for keywords in the document. Chat still needs a language model.
 Settings are grouped by basic information, knowledge engine, indexing and retrieval. The available controls depend on the engine. After initialization, open **Knowledge base settings** at the top right of the knowledge base page to adjust **Top K**, query rewriting and reranking under **Retrieval Settings**.
 If the embedding model is still required, check that both Core and the LangRAG plugin support text-only knowledge bases.
@@ -25,6 +25,7 @@ To preview a PDF in its original layout, turn the setting on and save before upl
 ### Troubleshooting uploads
 When a knowledge engine is unavailable, a banner identifies the plugin. Install or enable it in this workspace and click **Refresh** in the banner. Uploads, editing, retrieval and engine configuration are disabled until it is available. You can still read retained originals and remove eligible failed LangRAG uploads.
 If the upload dialog reports an error, check which step failed and why. If validation fails, choose a new file. If the file is still selected, use **Retry** to submit it again. If an internal server error persists, copy the request ID and ask your administrator to look it up in the server logs.
+If you use LangRAG’s QA index strategy, it expects a JSON array with a text question and answer in each entry. Bracketed text in those fields is preserved, and entries without a valid text question and answer are skipped. This applies when generating the index, not to previously generated entries.
 
 ## Reading documents
 Open an initialized LangRAG knowledge base and select a document from the list to read it. Markdown displays headings, lists, tables and code. Retained PDFs open in the browser’s PDF viewer.
@@ -55,6 +56,7 @@ LangRAG reads PDF, DOCX, TXT, Markdown, HTML, ZIP and plain-text files such as C
 ### Failed or interrupted uploads
 If a LangRAG document shows **Failed**, open its **…** menu, select **Delete**, confirm, and upload the file again. You can remove the failed entry and any partial index even when the LangRAG plugin is offline.
 Current LangRAG knowledge bases publish documents only after indexing succeeds. Remove **Interrupted** entries before uploading again or changing the vector index. For interrupted uploads in legacy vector bases or problems with external engines, ask an administrator to check the upstream task first.
+In a current LangRAG knowledge base, a single hybrid search returns passages from only one revision of each document, even if an edit goes live during the search.
 
 ### How agents read illustrations
 Full-text search locates passages by text or caption. A vision model can then receive nearby local images. The agent shares the budget across matching documents, up to three images per request, each limited to 1,600 pixels on the longest edge and 512 KiB. Include keywords near each figure. Text inside the image is not indexed automatically.
@@ -75,6 +77,7 @@ After selecting a knowledge base, you can configure a **Rerank Model** below to 
 - **Rerank Model**: Select a configured rerank model (if none available, add one in Model Configuration first)
 - **Rerank Top-K**: Number of most relevant results to keep after reranking, default is 5
 Rerank models are optional. When configured, candidate documents from knowledge base retrieval are re-scored by the rerank model, keeping only the top-K most relevant results before passing them to the LLM, significantly reducing noise from irrelevant content.
+When LangRAG uses an LLM to rerank passages, numbers inside `<think>` blocks do not affect the ranking. If the model returns only reasoning, LangRAG keeps the original retrieval order.
 LangBot's built-in knowledge base can be used only when the runner is set to `Local Agent`. For other runners, refer to their documentation.
 Now you can use the knowledge base in `Chat Debug`, or through the bot linked to this Chat:
 

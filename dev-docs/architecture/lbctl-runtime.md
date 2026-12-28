@@ -16,6 +16,12 @@ The workspace-scoped `execution_runtimes` record stores the routing identity, di
 
 The EBA event binding still resolves an existing Agent or Chat pipeline. Personal selection is restricted to the owner, and an event may execute only the saved binding. A selection always names one runtime and one program. Disconnecting terminates outstanding grants. Reconnect restores availability for future work. A socket acknowledgement never promises durable dispatch, cross-run file retention, automatic retries or recovery of a previous run's output. Those guarantees belong to Core's asynchronous dispatch and Artifact lifecycle.
 
+### Asynchronous file handoff
+
+[Host event handoff](event-handoff.md) owns request IDs, input holds, claims and receipts. A saved Agent selects one execution machine. Admission and activation both check the original caller's machine access. At dispatch the gateway also requires the selected program on a live, authorized connection. Reconnecting a machine cannot replay an interrupted call.
+
+The same `RunInputs` instance serves the SDK and the binary runtime transport. It validates requested byte ranges before fetching media and shares the complete snapshot for a platform reference. Explicit task inputs keep their original whole-read quota. Core checks the current run's grant for each slice, including cached bytes. Only bytes returned count toward the quota.
+
 ## Control channel
 
 Use a single WebSocket on the existing Core origin at `/api/v1/runtimes/ws`. The daemon authenticates with its device credential or a Workspace bearer API key that has `runtime.operate`. An optional `X-Workspace-Id` must match. Cookies do not register a machine. The first message lists the node and supported harness IDs.
@@ -72,6 +78,7 @@ The daemon supplies the child with the run credential and a short usage guide. T
 | `resources.list`, `knowledge.list`, `skill.list` | Project the frozen run resources without provider settings. |
 | `input.read` | Only the run's registered references. Read by offset and length. The HTTP binary response reports the total size in `X-File-Size`. |
 | `output.upload`, `reply.files` | Reuse the existing output registry, upload IDs, quota and explicit delivery checks. Chat queues accepted handles for the completed message. An Agent needs the event reply grant. If message policy suppresses the reply, Core returns 403 and leaves the handle unsubmitted. |
+| `output.commit` | Only when `resources.list` advertises `output_commit`. Accepts 1–100 distinct registered file IDs. The same `commit_run_files` operation as the SDK checks the run, current lease and frozen publication policy. The sender cannot set a recipient. A receipt lists only live files published to the requesting principal. Uploads and chat replies alone are excluded. |
 | `history.list` | Read only the original Workspace, bot, conversation and thread. |
 | `knowledge.search`, `knowledge.read`, `knowledge.edit` | Require a granted knowledge base. Editing also uses the existing document tool and its live version and permission checks. |
 | `tool.call`, `workspace.call` | Resolve the original tool source or invoke the selected operation through a processor context. Platform tools retain their event targeting. |

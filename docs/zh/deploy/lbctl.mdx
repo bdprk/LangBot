@@ -56,6 +56,8 @@ lbctl runtime --runtime-id desk --policy policy.json --endpoint https://core.exa
 
 子进程通过 `lbctl run --help` 查看本次任务可用的命令。系统只传递短期运行凭证。选择可信设备，使用专用系统账户，注意本地程序仍拥有该账户的文件权限。配置的远程 MCP 信息会传给这台设备。断连后原任务凭证失效。
 
+需要让调用方在任务结束后取回结果时，先用 `lbctl run resources list -o json` 查看授权。仅当 `output_commit` 为真且任务明确要求发布时，才用 `lbctl run output upload report.pdf --upload-id report -o json` 上传文件，再用返回的文件 ID 执行 `lbctl run output commit FILE_ID`。Core 会重新核对发布策略指定的接收人和当前权限。上传只产生临时文件，`lbctl run reply files FILE_ID` 只负责回复原会话。
+
 ### 从已移除的 Python Runner 迁移
 
 CodexAgent、ClaudeCodeAgent 和 ACPAgentRunner 已停止维护并从本版本移除。Core 不会重写旧 Runner ID 或自动选择执行机。升级前请备份配置和工作目录，记录原有 Agent、聊天流水线、消息路由和授权。可在原工作区用 `lbctl agent list` 和 `lbctl pipeline list` 清点，再用 `lbctl agent get <agent_uuid>` 或 `lbctl pipeline get <id>` 查看具体绑定。配置可能含敏感信息，请勿公开。
